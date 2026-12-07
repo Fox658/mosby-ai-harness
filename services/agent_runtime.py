@@ -4,6 +4,7 @@ import time
 import json
 from typing import Any, Dict, List, Optional, Callable, Type
 from adapters.tools import ValidationError
+from agentic_runtime.event_stream import EventType, StreamEvent
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -39,7 +40,18 @@ class AgenticRuntime:
         self.config = workflow_config
         self.settings = harness_settings
         self.tracers = {}  # trace_id -> session state
-        
+
+    # Inside AgenticRuntime (conceptual integration)
+    def _emit(self, event_type: EventType, step_name: Optional[str], payload: dict, trace_id: str):
+        event = StreamEvent(
+            session_id=self._get_session(trace_id).session_id,
+            trace_id=trace_id,
+            event_type=event_type,
+            step_name=step_name,
+            payload=payload
+        )
+        self.emitter.emit(event)  # self.emitter is injected during init
+
     def start_session(self, user_input: str, context_kwargs: Dict) -> str:
         """Initializes a new execution session."""
         session_id = str(uuid.uuid4())
@@ -61,14 +73,16 @@ class AgenticRuntime:
         max_retries = self.settings.get("retry_policy", {}).get("max_attempts", 2)
         current_attempt = 0
         
+        
         while current_attempt < max_retries:
             try:
                 # 2. Execute adapter (abstracted away from runtime)
+                self._emit(EventType.STEP_START, step_config["name"], {}, '')
                 result = self._execute_adapter(step_name, inputs, trace_id)
-                
                 # 3. Strict contract validation (Pydantic/JSON schema enforcement)
                 if not self._validate_output(result.output, step_config.get("output_schema")):
                     raise ValidationError(f"Schema mismatch at {step_name}")
+                self._emit(EventType.VALIDATION_PASS, step_config["name"], {"schema": result.output.__class__.__name__}, trace_id)
                     
                 return StepResult(
                     step_name=step_name,
