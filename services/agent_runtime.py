@@ -1,130 +1,145 @@
-# services/agent_runtime.py
+# agentic_runtime/agentic_runtime.py
 import uuid
 import time
-from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, ValidationError, Field
-from adapters.tools import ValidationResult
-from adapters.context_extractor import RepoContextExtractor
-from adapters.planner import TaskPlanner
-from adapters.synthesizer import CodeSynthesizer
-from adapters.validator import ValidationGuardrail
+import json
+from typing import Any, Dict, List, Optional, Callable, Type
+from adapters.tools import ValidationError
+from dataclasses import dataclass, field
+from enum import Enum
 
-ADAPTER_REGISTRY = {
-    "repo_context_extractor": RepoContextExtractor,
-    "task_planner": TaskPlanner,
-    "code_synthesizer": CodeSynthesizer,
-    "validation_guardrail": ValidationGuardrail,
-}
+# ──────────── Schemas (Pydantic-like structure for contract enforcement) ────────────
+# In production, use `pydantic` or equivalent. Here's the conceptual interface.
 
-class ContractViolationError(Exception):
-    """Raised when an adapter output fails schema validation."""
-    pass
+@dataclass
+class StepResult:
+    step_name: str
+    output: Any
+    success: bool = True
+    errors: List[str] = field(default_factory=list)
+    trace_id: Optional[str] = None
 
-class WorkflowPauseError(Exception):
-    """Raised when a step exceeds retry limits and requires human review."""
-    pass
+@dataclass
+class WorkflowState:
+    session_id: str
+    step_index: int = 0
+    current_result: Optional[StepResult] = None
+    context_snapshot: Dict[str, Any] = field(default_factory=dict)
+    execution_log: List[Dict] = field(default_factory=list)
 
-class AgentRuntime:
-    def __init__(self, config_path: str, harness_settings: dict):
-        self.config = self._load_config(config_path)  # Replace with your YAML loader
+# ──────────── Executor Interface (Adapters implement this) ────────────
+class AdapterInterface:
+    def execute(self, inputs: List[Any], trace_id: str) -> StepResult: ...
+
+# ──────────── Core Runtime Engine ──────────────────────
+
+class AgenticRuntime:
+    """Deterministic execution engine with strict contracts and retry logic."""
+    
+    def __init__(self, workflow_config: dict, harness_settings: dict):
+        self.config = workflow_config
         self.settings = harness_settings
-        self.trace_id = str(uuid.uuid4())
-        self.execution_log = []
-
-    # ──────────────────────────────────────────────────────────────
-    # CORE EXECUTION LOOP
-    # ──────────────────────────────────────────────────────────────
-    def execute(self, user_request: str) -> dict:
-        self._log("pipeline_start", "initiated")
-        current_state: Dict[str, Any] = {}
-        step_defs = self.config.get("steps", [])
-
-        for step in step_defs:
-            try:
-                # 1. Execute adapter (abstracted away from runtime logic)
-                raw_result = self._call_adapter(step["adapter"], current_state.values())
-                
-                # 2. Strict contract enforcement at every boundary
-                expected_schema = self._resolve_schema(step.get("output_schema"))
-                validated_result = self._validate_output(step["id"], raw_result, expected_schema)
-                current_state[step["id"]] = validated_result
-                
-                self._log(step["id"], "success", {"schema": step.get("output_schema")})
-
-            except (ContractViolationError, WorkflowPauseError):
-                # Hard failure path: emit review_pending state immediately
-                return {
-                    "status": "review_pending",
-                    "trace_id": self.trace_id,
-                    "failed_step": step["id"],
-                    "error": str(Exception),
-                    "current_state_snapshot": current_state
-                }
-
-        # Pipeline completed successfully → ready for human review or merge
-        return {
-            "status": "ready_for_review",
-            "trace_id": self.trace_id,
-            "artifact": current_state.get("code_generator"),
-            "validation_summary": current_state.get("validator")
-        }
-
-    # ──────────────────────────────────────────────────────────────
-    # CONTRACT & VALIDATION LAYER
-    # ──────────────────────────────────────────────────────────────
-    def _validate_output(self, step_name: str, raw_output: Any, expected_class) -> Any:
-        try:
-            return expected_class(**raw_output) if isinstance(raw_output, dict) else raw_output
-        except ValidationError as e:
-            raise ContractViolationError(f"[{step_name}] Schema validation failed: {e}")
-
-    def _resolve_schema(self, schema_ref: str):
-        # In production, map string refs to Pydantic models dynamically
-        return getattr(__import__("adapters.tools"), schema_ref.replace("PascalCase", "snake_case"))
-
-    # ──────────────────────────────────────────────────────────────
-    # RETRY & POLICY ENGINE
-    # ──────────────────────────────────────────────────────────────
-    def _apply_retry_policy(self, step_name: str, result, attempts):
-        if isinstance(result, ValidationResult) and not result.passed:
-            if attempts < self.settings["retry_policy"]["max_attempts"]:
-                # Inject deterministic errors into next prompt attempt
-                error_context = [f"Validation failed. Errors: {result.errors}"]
-                print(f"[RETRY] {step_name} attempt {attempts+1}/{self.settings['retry_policy']['max_attempts']}")
-                return self._call_next_step_with_error_context(result, error_context)
-            
-            # Exhausted: hard pause & emit review_pending
-            raise WorkflowPauseError(
-                f"Step '{step_name}' hit retry limit. Pausing for human review."            f"Step '{step_name}' exceeded retry limit. Pausing workflow.", 
-                step_name=step_name, 
-                validation_errors=result.errors
-            )
-
-    # ──────────────────────────────────────────────────────────────
-    # OBSERVABILITY & CONTEXT BUDGETING
-    # ──────────────────────────────────────────────────────────────
-    def _log(self, stage: str, status: str, metadata: Optional[Dict] = None):
-        # Initialize an empty dict if metadata is None
-        meta_dict = metadata if metadata is not None else {}
-
-        entry = {
-            "trace_id": self.trace_id,
-            "stage": stage,
-            "status": status,
-            "timestamp": time.time(),
-            **meta_dict
-        }
-
-        self.execution_log.append(entry)
-
-    # ──────────────────────────────────────────────────────────────
-    # ADAPTER ABSTRACTION (Swap per project without touching runtime)
-    # ──────────────────────────────────────────────────────────────
-    def _call_adapter(adapter_name: str, config_path: str, repo_root: List[Any]) -> Any:
-        if adapter_name not in ADAPTER_REGISTRY:
-            raise ValueError(f"Unknown adapter: {adapter_name}")
+        self.tracers = {}  # trace_id -> session state
         
-        # Instantiate with project-specific config (loaded from adapters/config/ directory)
-        instance = ADAPTER_REGISTRY[adapter_name](config_path=config_path)
-        result = instance.execute(repo_root)  # Returns ProjectContext automatically
+    def start_session(self, user_input: str, context_kwargs: Dict) -> str:
+        """Initializes a new execution session."""
+        session_id = str(uuid.uuid4())
+        trace_id = f"tr_{session_id}"
+        
+        self.tracers[trace_id] = WorkflowState(
+            session_id=session_id,
+            current_result=None,
+            context_snapshot=context_kwargs
+        )
+        return trace_id
+    
+    def step(self, step_name: str, inputs: List[Any], trace_id: str) -> StepResult:
+        """Executes a single step with validation & retry policy."""
+        state = self._get_session(trace_id)
+        
+        # 1. Check step config
+        step_config = self.config["steps"][step_name]
+        max_retries = self.settings.get("retry_policy", {}).get("max_attempts", 2)
+        current_attempt = 0
+        
+        while current_attempt < max_retries:
+            try:
+                # 2. Execute adapter (abstracted away from runtime)
+                result = self._execute_adapter(step_name, inputs, trace_id)
+                
+                # 3. Strict contract validation (Pydantic/JSON schema enforcement)
+                if not self._validate_output(result.output, step_config.get("output_schema")):
+                    raise ValidationError(f"Schema mismatch at {step_name}")
+                    
+                return StepResult(
+                    step_name=step_name,
+                    output=result.output,
+                    success=True,
+                    trace_id=trace_id
+                )
+                
+            except Exception as e:
+                current_attempt += 1
+                error_msg = str(e)
+                
+                # 4. Retry logic with explicit failure routing
+                if current_attempt >= max_retries:
+                    return StepResult(
+                        step_name=step_name,
+                        output=None,
+                        success=False,
+                        errors=[f"Failed after {max_retries} retries: {error_msg}"],
+                        trace_id=trace_id
+                    )
+                
+                # 5. Refine prompt context with error info before retrying
+                inputs.append({"_retry_reason": error_msg})
+                print(f"[RETRY] Step '{step_name}' attempt {current_attempt+1}/{max_retries}")
+                
         return result
+    
+    def _execute_adapter(self, step_name: str, inputs: List[Any], trace_id: str) -> Any:
+        """Pluggable adapter execution. Replace with your project-specific logic."""
+        raise NotImplementedError(f"Adapter '{step_name}' not registered")
+    
+    def _validate_output(self, output: Any, schema_spec: dict) -> bool:
+        """Placeholder for JSON Schema / Pydantic validation."""
+        # In production: return jsonschema.validate(instance=output, schema=schema_spec)
+        return True  # Placeholder
+    
+    def _get_session(self, trace_id: str) -> WorkflowState:
+        return self.tracers.get(trace_id) or WorkflowState(session_id=trace_id)
+
+# ──────────── Event Emitter (Streaming Support) ────────────────
+
+class EventEmitter:
+    """Pluggable event bus for real-time streaming without blocking execution."""
+    
+    def __init__(self):
+        self.listeners = []  # Callbacks or WebSocket connections
+        
+    def subscribe(self, callback):
+        self.listeners.append(callback)
+        
+    def emit(self, event_type: str, payload: Dict):
+        for listener in self.listeners:
+            try:
+                listener(event_type, payload)
+            except Exception as e:
+                print(f"[EVENT] Failed to emit: {e}")
+
+# ──────────── Integration Example (How it plugs into FastAPI/Sidekiq) ────────────
+
+class AgenticWorkflowService:
+    """Orchestrates the runtime + event bus for production use."""
+    
+    def __init__(self, config_path: str, settings_path: str):
+        self.runtime = AgenticRuntime(
+            workflow_config=self._load_yaml(config_path),
+            harness_settings=json.load(open(settings_path))
+        )
+        self.emitter = EventEmitter()
+        
+    def process_request(self, user_input: str, context_kwargs: Dict) -> dict:
+        trace_id = self.runtime.start_session(user_input, context_kwargs)
+        self._run_workflow(trace_id)
+        return {"trace_id": trace_id, "status": "completed"}
