@@ -5,8 +5,10 @@ import json
 from typing import Any, Dict, List, Optional, Callable, Type
 from adapters.tools import ValidationError
 from agentic_runtime.event_stream import EventType, StreamEvent
+from agentic_runtime.session_manager import SessionStatus
 from dataclasses import dataclass, field
 from enum import Enum
+
 
 # ──────────── Schemas (Pydantic-like structure for contract enforcement) ────────────
 # In production, use `pydantic` or equivalent. Here's the conceptual interface.
@@ -71,19 +73,36 @@ class AgenticRuntime:
         # 1. Check step config
         step_config = self.config["steps"][step_name]
         max_retries = self.settings.get("retry_policy", {}).get("max_attempts", 2)
+
+        session_id =  state.session_id
         current_attempt = 0
-        
+        # 1b. Execute adapter (abstracted LLM/tool call)
+        raw_output = self._execute_adapter(step_name, inputs, trace_id)
+        # 2b. Serialize & measure before validation/storage
+        output_bytes = len(json.dumps(raw_output).encode("uft-8"))
         
         while current_attempt < max_retries:
             try:
                 # 2. Execute adapter (abstracted away from runtime)
                 self._emit(EventType.STEP_START, step_config["name"], {}, '')
                 result = self._execute_adapter(step_name, inputs, trace_id)
-                # 3. Strict contract validation (Pydantic/JSON schema enforcement)
+
+                # Inside AgenticRuntime.step()
+                if self.session_manager.step(session_id, step_name, output_bytes):
+                    if result.status == SessionStatus.PAUSED:
+                        # Emit review_pending event with exact failure reason & context snapshot
+                        self.emitter.emit(StreamEvent(..., status="review_pending"))
+                        return StepResult(success=False, errors=[result.reason])
+                # 3a. Enforce context budget (happens here or in SessionManager.step)
+                if not self.session_manager.step(session_id, step_name, output_bytes):
+                    self._emit(EventType.REVIEW_PENDING, step_name, {"reason": "context_budget_exceeded"})
+                    return StepResult(success=False, errors=["Context budget exhausted"])
+            
+                # 3b. Strict contract validation (Pydantic/JSON schema enforcement)
                 if not self._validate_output(result.output, step_config.get("output_schema")):
                     raise ValidationError(f"Schema mismatch at {step_name}")
-                self._emit(EventType.VALIDATION_PASS, step_config["name"], {"schema": result.output.__class__.__name__}, trace_id)
-                    
+
+                self._emit(EventType.VALIDATION_PASS, step_config["name"], {"schema": result.output.__class__.__name__}, trace_id)                    
                 return StepResult(
                     step_name=step_name,
                     output=result.output,
@@ -118,7 +137,7 @@ class AgenticRuntime:
     def _validate_output(self, output: Any, schema_spec: dict) -> bool:
         """Placeholder for JSON Schema / Pydantic validation."""
         # In production: return jsonschema.validate(instance=output, schema=schema_spec)
-        return True  # Placeholder
+        # return True  # Placeholder
     
     def _get_session(self, trace_id: str) -> WorkflowState:
         return self.tracers.get(trace_id) or WorkflowState(session_id=trace_id)
