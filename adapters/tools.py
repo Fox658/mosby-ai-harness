@@ -39,6 +39,13 @@ class CodeDiffBundle(BaseModel):
 class ValidationError(Exception):
     """Raised when validation fails beyond retry capacity."""
     pass
+class ValidationConstraintError(Exception):
+    """Raised when an adapter output violates a strict contract."""
+    def __init__(self, step_name: str, errors: list, schema_type: str):
+        self.step_name = step_name
+        self.errors = errors
+        self.schema_type = schema_type
+        super().__init__(f"Contract violation at '{step_name}' ({schema_type}): {errors}")
 
 class ValidationResult(BaseModel):
     """Deterministic output from the validation gate."""

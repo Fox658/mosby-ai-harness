@@ -3,7 +3,7 @@ import uuid
 import time
 import json
 from typing import Any, Dict, List, Optional, Callable, Type
-from adapters.tools import ValidationError
+from adapters.tools import ValidationError, ValidationConstraintError
 from agentic_runtime.event_stream import EventType, StreamEvent
 from agentic_runtime.session_manager import SessionStatus
 from dataclasses import dataclass, field
@@ -28,6 +28,33 @@ class WorkflowState:
     current_result: Optional[StepResult] = None
     context_snapshot: Dict[str, Any] = field(default_factory=dict)
     execution_log: List[Dict] = field(default_factory=list)
+
+class WorkflowPauseError(Exception):
+    """
+    Signals that automated execution must halt and yield control to a human reviewer.
+    
+    Unlike standard Exceptions, this is a controlled state transition. 
+    It carries the exact context required for a safe human handoff without 
+    forcing the developer to parse logs or guess what went wrong.
+    """
+    def __init__(self, step_name: str, reason: str, trace_id: str = None, suggestions: list = None):
+        self.step_name = step_name          # "code_generator", "validator", etc.
+        self.reason = reason               # Why it paused (e.g., "validation_exhausted", "context_budget_breach")
+        self.trace_id = trace_id           # Links to the full execution log for debugging
+        self.suggestions = suggestions or [] # Actionable hints for the human reviewer
+        
+        super().__init__(f"Workflow paused at '{step_name}': {reason}")
+
+    def to_review_payload(self):
+        """Helper to serialize this error into a clean payload for the Rails UI."""
+        return {
+            "status": "review_pending",
+            "trace_id": self.trace_id,
+            "failed_step": self.step_name,
+            "reason": self.reason,
+            "suggestions": self.suggestions,
+            # In production, you'd attach a diff or context snapshot here
+        }
 
 # ──────────── Executor Interface (Adapters implement this) ────────────
 class AdapterInterface:
@@ -109,24 +136,23 @@ class AgenticRuntime:
                     success=True,
                     trace_id=trace_id
                 )
-                
-            except Exception as e:
+                 
+            except ValidationConstraintError as e:
                 current_attempt += 1
-                error_msg = str(e)
+                # Hard failure path → triggers retry or review_pending based on policy
+                if self.settings["retry_policy"]["enabled"]:
+                    # if attempts < self.settings["retry_policy"]["max_attempts"]:
+                    print(f"[RETRY] {e.step_name} attempt 1/2. Injecting error context...")   
+                    inputs.append({"_retry_reason": e.errors})
+                    if current_attempt >= max_retries:
+                        return self.step(step_name, inputs, trace_id)  # Recursive retry (max 1x by policy)
                 
-                # 4. Retry logic with explicit failure routing
-                if current_attempt >= max_retries:
-                    return StepResult(
-                        step_name=step_name,
-                        output=None,
-                        success=False,
-                        errors=[f"Failed after {max_retries} retries: {error_msg}"],
-                        trace_id=trace_id
-                    )
-                
-                # 5. Refine prompt context with error info before retrying
-                inputs.append({"_retry_reason": error_msg})
-                print(f"[RETRY] Step '{step_name}' attempt {current_attempt+1}/{max_retries}")
+                raise WorkflowPauseError(
+                    step_name=step_name,
+                    reason="Validation retries exhausted",
+                    trace_id=self.trace_id,
+                    suggestions=result.suggestions
+                )
                 
         return result
     
@@ -134,11 +160,49 @@ class AgenticRuntime:
         """Pluggable adapter execution. Replace with your project-specific logic."""
         raise NotImplementedError(f"Adapter '{step_name}' not registered")
     
-    def _validate_output(self, output: Any, schema_spec: dict) -> bool:
-        """Placeholder for JSON Schema / Pydantic validation."""
-        # In production: return jsonschema.validate(instance=output, schema=schema_spec)
-        # return True  # Placeholder
-    
+    def _validate_output(self, output: Any, expected_model: Type[BaseModel], step_name: str) -> Any:
+        """
+        Enforces strict input/output contracts using Pydantic.
+        Returns validated instance on success.
+        Raises ValidationConstraintError with actionable field-level errors for retry injection.
+        """
+        try:
+            return expected_model.model_validate(output)  # Pydantic v2 syntax
+        except ValidationError as e:
+            # Extract top-level & key field errors for clear agent feedback
+            errors = []
+            for err in e.errors():
+                path = ".".join(str(loc) for loc in err["loc"]) if isinstance(err["loc"], list) else str(err["loc"])
+                msg = err.get("msg", "invalid value")
+                errors.append(f"[{path}] {msg}")
+            
+            # Limit to 5 errors to prevent token bloat during retry context injection
+            raise ValidationConstraintError(
+                step_name=step_name,
+                errors=errors[:5],
+                schema_type=expected_model.__name__
+            ) from e
+
+    def _apply_retry_policy(self, step_name: str, inputs: List[Any], result, attempts):
+        if isinstance(result, StepResult) and not result.success:
+            max_retries = self.settings["retry_policy"]["max_attempts"]
+
+            if attempts < max_retries:
+                # Auto-retry with refined prompt context (e.g., inject validation errors back into the next LLM call)
+                print(f"[RETRY] Step '{step_name}' attempt {attempts+1}/{self.settings['retry_policy']['max_attempts']}")
+                
+                # Inject error context so the AI knows exactly what to fix on retry
+                inputs.append({"_retry_reason": result.errors})
+                # return self._execute_next_step_with_context(inputs)\
+            
+            # EXHAUSTED: Hard pause. Do not auto-apply or silently fail.
+            raise WorkflowPauseError(
+                step_name=step_name,
+                reason="Validation retries exhausted",
+                trace_id=self.trace_id,
+                suggestions=result.suggestions
+            )
+
     def _get_session(self, trace_id: str) -> WorkflowState:
         return self.tracers.get(trace_id) or WorkflowState(session_id=trace_id)
 
