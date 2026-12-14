@@ -1,0 +1,165 @@
+# Agentic Workflow Mosby - Context & Architecture Guide
+
+> **Purpose of this document**: This file is a high-density, structured context map for local LLMs/agents working on this codebase. Read this first to understand the architecture, data contracts, and execution flow without needing to scan every file. It is designed to minimize context degradation.
+
+---
+
+## 1. Project Overview
+
+**Agentic Workflow Mosby** is a prototype harness module for orchestrating deterministic, multi-step agentic workflows (specifically targeting code generation and validation, often for Ruby/Rails projects).
+
+**Core Philosophy**: Probabilistic LLM execution must be wrapped in deterministic guardrails. The harness enforces strict input/output contracts, context budgeting, retry limits, and graceful human-in-the-loop handoffs.
+
+**Current State**: The architecture and interfaces are built out, but many adapters and entry points are still stubs/placeholders. There are no active LLM API calls or real file system validations yet.
+
+---
+
+## 2. Directory Map
+
+```text
+.
+├── adapters/               # Pluggable step executors (context, planning, synthesis, validation)
+├── agentic_runtime/        # Core infrastructure for sessions and event streaming
+├── config/                 # Workflow definitions and harness settings
+├── controllers/            # API/UI entry points (currently empty stub)
+├── services/               # Core execution engine (AgenticRuntime)
+├── tests/                  # Contract tests (currently placeholder)
+├── production_hardening.md # Design notes for scaling to production
+├── prompts.yaml            # (Empty) Prompt templates for LLM adapters
+└── pyproject.toml          # Python project metadata (requires Python >=3.14.7, uses Pydantic v2)
+```
+
+---
+
+## 3. Core Components
+
+### A. `AgenticRuntime` (`services/agent_runtime.py`)
+The heart of the harness. It executes a workflow step-by-step.
+- **`start_session(user_input, context_kwargs)`**: Initializes a `WorkflowState` and returns a `trace_id`.
+- **`step(step_name, inputs, trace_id)`**: Executes a single step. It:
+  1. Looks up step config in `workflow.yaml`.
+  2. Calls the appropriate adapter via `_execute_adapter`.
+  3. Checks the **context budget** via `SessionManager`.
+  4. Validates output against the expected **Pydantic schema**.
+  5. Handles retries on `ValidationConstraintError` (injects errors back into inputs).
+  6. Emits events (`STEP_START`, `VALIDATION_PASS`, etc.).
+  7. Raises `WorkflowPauseError` if retries are exhausted (human handoff).
+
+### B. `SessionManager` (`agentic_runtime/session_manager.py`)
+Tracks session state and enforces **context budgets**.
+- Statuses: `QUEUED`, `RUNNING`, `PAUSED`, `COMPLETED`, `FAILED`, `EXPIRED`.
+- `step(...)` increments `context_size_bytes` and pauses the session if `max_context_bytes` (default 32MB) is exceeded. This is a graceful degradation mechanism.
+
+### C. `EventEmitter` (`agentic_runtime/event_stream.py`)
+A framework-agnostic event bus for streaming updates to UIs (e.g., Rails frontend).
+- Event types: `STEP_START`, `TOOL_CALL`, `VALIDATION_PASS`, `VALIDATION_FAIL`, `REVIEW_PENDING`, `WORKFLOW_COMPLETE`, `SESSION_INTERRUPTED`.
+- Supports multiple listeners per `session_id`.
+
+### D. Adapters (`adapters/`)
+Pluggable components that implement the actual work of each step.
+
+| Adapter | File | Role | Status |
+|---------|------|------|--------|
+| `RepoContextExtractor` | `context_extractor.py` | Scans repo for naming conventions, module boundaries, auth patterns, and DB schema (first 500 chars). Deterministic, no LLM. | Implemented |
+| `TaskPlanner` | `planner.py` | Decomposes a request into a `TaskGraph` of `TaskStep`s. | Mock/Stub |
+| `CodeSynthesizer` | `synthesizer.py` | Generates a `CodeDiffBundle` (unified diffs) from tasks + context. | Stub |
+| `ValidationGuardrail` | `validator.py` | Runs linters (rubocop, rspec, brakeman) against generated diffs. | Mock (returns empty errors) |
+
+### E. Data Contracts (`adapters/tools.py`)
+All inter-step communication uses strict Pydantic models.
+- **`ProjectContext`**: `naming_conventions`, `module_boundaries`, `auth_patterns`, `db_schema_snippet`, `cache_version`.
+- **`TaskGraph`**: List of `TaskStep`s (name, input_context, expected_artifact, prompt_template_key).
+- **`CodeDiffBundle`**: `diffs` (list of dicts), `target_paths`, `estimated_impact`.
+- **`ValidationResult`**: `passed`, `errors`, `suggestions`, `confidence_score`.
+
+---
+
+## 4. Workflow Execution Flow (`config/workflow.yaml`)
+
+The default pipeline is `feature-scaffold-pipeline`:
+
+1. **`context_ingest`** (`sync` / `repo_context_extractor`)
+   - Extracts `ProjectContext` from the repo.
+   - Constraints: `curated_paths`, `max_depth`.
+2. **`planner`** (`llm` / `task_planner`)
+   - Input: `ProjectContext`
+   - Output: `TaskGraph`
+   - Constraints: `require_conventions`, `max_subtasks`.
+3. **`code_generator`** (`llm` / `code_synthesizer`)
+   - Input: `TaskGraph`, `ProjectContext`
+   - Output: `CodeDiffBundle`
+   - Constraints: `diff_format: unified`, hard fails on syntax/schema.
+4. **`validator`** (`sync_deterministic` / `rubocop_linter`)
+   - Input: `CodeDiffBundle`
+   - Output: `ValidationResult`
+   - Constraints: `auto_retry: false`, `fail_threshold: 1`.
+
+**Handoff Policy**: `strict_contract_check`
+**Fallback Mode**: `review_pending_on_validation_fail`
+
+---
+
+## 5. Configuration (`config/harness_settings.json`)
+
+Key settings:
+- `context_budget`: Max tokens/bytes before pausing.
+- `step_timeout_seconds`: 25
+- `retry_policy`: max 2 attempts, backoff 300ms, fallback to `review_pending`.
+- `observability`: trace IDs required.
+
+---
+
+## 6. Design Patterns & Constraints
+
+- **Strict Contracts**: Every adapter output must validate against a Pydantic model before the next step proceeds.
+- **Graceful Degradation**: Instead of crashing, the runtime pauses (`WorkflowPauseError`) and yields a `review_payload` for a human when:
+  - Validation retries are exhausted.
+  - Context budget is exceeded.
+  - An LLM call times out.
+- **No Silent Failures**: Errors are wrapped in `ValidationConstraintError` with field-level details injected back into the next retry's inputs.
+- **Token Bloat Prevention**: Validation errors are truncated to 5 in retries; DB schema snippets are capped at 500 chars.
+- **Config/Code Sync**: Every `output_schema` in `config/workflow.yaml` must be a class in `adapters/tools.py`, and every `adapter` name must be registered in `services/agent_runtime.py` (`AdapterRegistry`). Keep all three in sync when adding steps.
+- **Legacy Template Paths**: `workflow.yaml` step 1 constraints still list Ruby/Rails `curated_paths` (`app/models/`, `db/schema.rb`, `config/routes.rb`) from the template's origin — verify against this Python repo before relying on them.
+
+---
+
+## 7. Important Gaps / TODOs for the Local Model
+
+Verified status as of 2026-12-13 (several earlier notes here were outdated — trust this section, the root `AGENTS.md`, and the `adapters/`+`services/` nested `AGENTS.md` files over older summaries):
+
+- `controllers/agentic_workflow_controller.py` is **empty (0 lines)**. There is no API/UI entry point yet.
+- `prompts.yaml` is **populated** (~5 KB of LLM adapter templates).
+- `adapters/planner.py` returns a deterministic mock graph, but `execute()` is defined without `self` and `_load_prompt` is a `pass` — broken scaffold.
+- `adapters/synthesizer.py` is a stub: `synthesize()` is a bare `pass`, and `_load_prompt` is called but not defined.
+- `adapters/validator.py` helpers are placeholders returning `[]`/0-1 confidence, and `execute()` references `CodeDiffBundle` fields that do not exist (`diff_content`, `expected_artifacts`).
+- `adapters/tools.py`: `TaskGraph.check_step_ordering` uses a Pydantic v1-style validator against a non-existent value; `min_items` is deprecated in v2.
+- `tests/harness_contracts.py` is a real contract suite (318 lines, 8 test classes), but the baseline is **9 passed / 10 failed** via `uv run --no-project --with pytest python -m pytest tests/harness_contracts.py -q`. Failing groups: `TestProjectContext.test_missing_required_fields` (schema fields all have defaults), `TestTaskGraph` valid/empty (validator `AttributeError`), `TestCodeDiffBundle.test_empty_diffs`, `TestAdapterRegistry.test_get_unregistered_raises`, and most of `TestAgenticRuntime` (including a test-side missing `EventEmitter` import). The docstring command `uv run pytest …` fails at project build (missing `src/agentic_workflow_mosby/__init__.py`; pytest is not a declared dependency).
+- `pyproject.toml` declares console script `agentic-workflow-mosby = "agentic_workflow_mosby:main"`, but no such package exists in the repo.
+- `SessionManager` requires an injected `db_store` (`upsert_session`/`get_session`/`update_session`/`pause_session`/`purge_expired_sessions`); no concrete store implementation exists in the repo yet. Its `step()` pauses with reason `context_budget_exceeded` past `max_context_bytes`. Quirk: `last_activity_ms` stores `time.time()` seconds despite the name.
+- `AgenticRuntime` now has an `AdapterRegistry` (`register/get/is_registered/register_all`) — older notes about a missing registry/`_execute_adapter` no longer apply. Read `services/agent_runtime.py` and `services/AGENTS.md` before changing step execution.
+
+---
+
+## 8. Living Status & Decisions (maintain this section)
+
+This section is the current-truth record. When a change alters implementation status, contracts, or known gaps, update §7, the affected nested `AGENTS.md`, and the decision log below **in the same change**. Never leave a stub recorded as implemented.
+
+### Status matrix (verified 2026-12-13)
+
+| Area | Status | Evidence |
+|---|---|---|
+| `adapters/tools.py` schemas | Implemented, with v1-validator/deprecation suspects | test baseline in §7 |
+| `adapters/context_extractor.py` | Implemented per §3D; verify in file | 112 lines |
+| `adapters/planner.py` | Mock, broken signature | `def execute()` without `self` |
+| `adapters/synthesizer.py` | Stub (`pass`, missing `_load_prompt`) | 9 lines |
+| `adapters/validator.py` | Placeholders + schema field mismatches | `_run_linter` returns `[]` |
+| `services/agent_runtime.py` | Registry + runtime present; contract tests partially failing | 505 lines; tests baseline |
+| `agentic_runtime/` | Session + events implemented; needs injected store | `session_manager.py`, `event_stream.py` |
+| `config/` | Pipeline + settings defined | `workflow.yaml`, `harness_settings.json` |
+| `controllers/` | Empty | 0 lines |
+| `tests/` | Real suite, 9 passed / 10 failed baseline | working command in root `AGENTS.md` |
+
+### Decision log
+
+- **2026-12-13** — Added layered markdown context system: root `AGENTS.md`, nested `AGENTS.md` per top-level directory, this living-status section, project skill `mosby-contracts`, and project subagent `contract-reviewer`. Reason: give local/OpenCode agents a verified whole-project picture per area, minimizing hallucinated status/contracts. Also recorded the honest test baseline (9/10) and the broken `uv run` project build instead of the outdated placeholder/empty notes that were here before.
+- **2026-12-13** — Slimmed to the hybrid layout: kept nested `AGENTS.md` only in `adapters/` and `services/` (the contract/runtime areas), removed the nested files from `agentic_runtime/`, `config/`, `tests/`, and `controllers/`, and folded their unique facts into §6–7 above. Reason: a nested agent file in every directory of a 12-file repo looks unorganized to human readers and duplicates status facts across files (drift risk); nested files are now reserved for areas with distinct contracts/conventions at meaningful scale. The global `project-bootstrap` agent and template were updated with the same criteria.
