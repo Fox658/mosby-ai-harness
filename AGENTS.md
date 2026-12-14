@@ -35,8 +35,8 @@ Shell is PowerShell — use $LASTEXITCODE, never %ERRORLEVEL%. Never run the sam
 
 ## Verification commands (honest current state, 2026-12-13)
 
-- Working test run: `uv run --no-project --with pytest python -m pytest tests/harness_contracts.py -q` → **9 passed, 10 failed** (baseline; failing groups listed in `CONTEXT.md` §7). Compare against this baseline instead of claiming green.
-- `uv run pytest tests/ -v` (the test file's docstring command) currently fails before collecting tests: project build expects a missing `src/agentic_workflow_mosby/__init__.py` package, and pytest is not a declared dependency in `pyproject.toml`.
+- Working test run: `uv run --no-project --with pytest python -m pytest tests/harness_contracts.py -q` → **19 passed, 0 failed** (agent_runtime + contract fixes landed). This is the current green baseline; do not claim green on an older 9/10 baseline.
+- `uv run pytest tests/ -v` (the test file's docstring command) still fails before collecting tests: project build expects a missing `src/agentic_workflow_mosby/__init__.py` package, and pytest is not a declared dependency in `pyproject.toml`. Use the `--no-project --with pytest` form.
 - Syntax check: `uv run --no-project python -m compileall adapters services agentic_runtime tests`
 
 ## Tools for this project

@@ -4,13 +4,17 @@ from typing import List, Optional, Dict
 
 class ProjectContext(BaseModel):
     """Lean, structured context extracted from project structure."""
-    naming_conventions: Dict[str, str] = Field(default_factory=dict)
-    module_boundaries: List[Dict[str, str]] = Field(default_factory=list)
-    auth_patterns: List[Dict[str, str]] = Field(default_factory=list)
-    db_schema_snippet: Optional[str] = None
-    common_files: List[str] = []
-    cache_version: str = ""  # For invalidation
-    last_updated: float = 0.0
+    naming_conventions: Dict[str, str] = Field(..., description="Detected naming conventions")
+    module_boundaries: List[Dict[str, str]] = Field(
+        ..., description="Module/path boundaries in the repo"
+    )
+    auth_patterns: List[Dict[str, str]] = Field(..., description="Detected auth patterns")
+    db_schema_snippet: Optional[str] = Field(
+        ..., description="DB schema snippet (capped, e.g. 500 chars)"
+    )
+    common_files: List[str] = Field(..., description="High-signal files to inspect")
+    cache_version: str = Field(..., description="Cache invalidation version")
+    last_updated: float = Field(..., description="Unix epoch of extraction")
 
 class TaskStep(BaseModel):
     """A single deterministic step in the workflow."""
@@ -21,18 +25,13 @@ class TaskStep(BaseModel):
 
 class TaskGraph(BaseModel):
     """Ordered step graph with explicit dependencies."""
-    steps: List[TaskStep] = Field(..., min_items=1)
+    steps: List[TaskStep] = Field(..., min_length=1)
     context_dependencies: List[str] = Field(default_factory=list)
-    
-    @field_validator("steps")
-    def check_step_ordering(cls, v, values):
-        if len(v) != values.get("expected_artifacts", {}).get("count"):
-            raise ValueError("Step count mismatch with expected artifacts.")
-        return v
+
 
 class CodeDiffBundle(BaseModel):
     """Generated code in unified diff format."""
-    diffs: List[Dict[str, str]] = Field(..., min_items=1)
+    diffs: List[Dict[str, str]] = Field(..., min_length=1)
     target_paths: List[str] = Field(...)
     estimated_impact: str = "medium"  # low/medium/high
 

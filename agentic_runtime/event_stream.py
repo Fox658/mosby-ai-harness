@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 class EventType(Enum):
+    SESSION_START = "session_start"
     STEP_START = "step_start"
     TOOL_CALL = "tool_call"
     VALIDATION_PASS = "validation_pass"

@@ -26,7 +26,7 @@ from enum import Enum
 from adapters.tools import ValidationError, ValidationConstraintError, ProjectContext
 from adapters.tools import TaskGraph, CodeDiffBundle, ValidationResult
 from agentic_runtime.event_stream import EventType, StreamEvent, EventEmitter
-from agentic_runtime.session_manager import SessionStatus
+from agentic_runtime.session_manager import SessionManager, SessionStatus
 
 
 # ──────────── Schemas (Pydantic-based contract enforcement) ────────────────
@@ -172,12 +172,17 @@ class AgenticRuntime:
         harness_settings: dict,
         adapter_registry: Optional[AdapterRegistry] = None,
         emitter: Optional[EventEmitter] = None,
+        session_manager: Optional[SessionManager] = None,
+        max_context_bytes: Optional[int] = None,
     ):
         self.config = workflow_config
         self.settings = harness_settings
         self.tracers: Dict[str, WorkflowState] = {}
         self.emitter = emitter or EventEmitter()
         self.registry = adapter_registry or AdapterRegistry()
+        self.session_manager = session_manager
+        self.max_context_bytes = max_context_bytes
+        self._budget_bytes: Dict[str, int] = {}
 
     # ─── Session Management ────────────────────────────────────────
 
@@ -242,11 +247,17 @@ class AgenticRuntime:
         """
         state = self._get_session(trace_id)
 
-        # 1. Check step config
-        if "steps" not in self.config:
+        # 1. Check step config — supports both dict and list-of-steps
+        #    layouts (list matches config/workflow.yaml; dict is allowed for
+        #    programmatic / test convenience).
+        steps = self.config.get("steps")
+        if steps is None:
             raise ValueError("workflow_config must have 'steps' key")
 
-        step_config = self.config["steps"].get(step_name)
+        if isinstance(steps, dict):
+            step_config = steps.get(step_name)
+        else:
+            step_config = next((s for s in steps if s.get("id") == step_name), None)
         if not step_config:
             raise KeyError(f"No step config found for '{step_name}'")
 
@@ -269,8 +280,27 @@ class AgenticRuntime:
                 adapter = self.registry.get(step_name)
                 raw_output = adapter.execute(inputs, trace_id)
 
+                # Adapters may return a fully-formed StepResult (per
+                # AdapterInterface); unwrap it so the runtime chain carries
+                # the artifact, not the wrapper.
+                if isinstance(raw_output, StepResult):
+                    if not raw_output.success:
+                        return StepResult(
+                            step_name=step_name,
+                            output=raw_output.output,
+                            success=False,
+                            errors=raw_output.errors,
+                            trace_id=trace_id,
+                        )
+                    raw_output = raw_output.output
+
                 # 3. Serialize & measure output size
-                output_bytes = len(json.dumps(raw_output).encode("utf-8"))
+                #    (fallback for non-JSON-serializable objects, e.g. dataclasses
+                #     or adapter objects returned directly)
+                try:
+                    output_bytes = len(json.dumps(raw_output).encode("utf-8"))
+                except (TypeError, ValueError):
+                    output_bytes = len(str(raw_output).encode("utf-8"))
 
                 # 4. Enforce context budget (check with SessionManager)
                 #    Note: In production, call session_manager.step() here
@@ -330,7 +360,7 @@ class AgenticRuntime:
                     raise WorkflowPauseError(
                         step_name=step_name,
                         reason="Validation retries exhausted",
-                        trace_id=self.tracers.get(trace_id, WorkflowState(session_id="unknown")).trace_id,
+                        trace_id=trace_id,
                         suggestions=e.errors,
                     )
 
@@ -338,13 +368,18 @@ class AgenticRuntime:
                 # Adapter not registered — this is a configuration error
                 raise RuntimeError(f"Adapter '{step_name}' not registered: {e}") from e
 
+            except ValidationError as e:
+                # Contract-level validation failure from the adapter itself —
+                # propagate as-is (hard contract violation, caller decides).
+                raise
+
             except Exception as e:
                 # Unexpected error — hard pause (don't silently fail)
                 print(f"[ERROR] Unexpected error in step '{step_name}': {e}")
                 raise WorkflowPauseError(
                     step_name=step_name,
                     reason=str(e),
-                    trace_id=self.tracers.get(trace_id, WorkflowState(session_id="unknown")).trace_id,
+                    trace_id=trace_id,
                 ) from e
 
         # If we reach here, we should have returned or raised above
@@ -438,6 +473,7 @@ class AgenticRuntime:
             event_type=event_type,
             step_name=step_name,
             payload=payload,
+            latency_ms=0.0,
         )
         self.emitter.emit(event)
 
@@ -445,8 +481,10 @@ class AgenticRuntime:
         """
         Check if adding this output would exceed the context budget.
 
-        In production, this calls SessionManager.step() which persists
-        to the DB. Here's a stub implementation.
+        When a SessionManager is injected, it delegates to the DB-backed
+        `step()` (which persists state and pauses on budget breach). Otherwise
+        falls back to an in-memory running total per session against the
+        budget from harness settings or the explicit `max_context_bytes` param.
 
         Args:
             session_id: The session identifier
@@ -455,10 +493,21 @@ class AgenticRuntime:
         Returns:
             bool: True if budget is exceeded, False otherwise
         """
-        # Stub: always return False (no budget check in dev)
-        # In production:
-        #   state = session_manager.step(session_id, output_bytes)
-        #   return not state
+        if self.session_manager is not None:
+            try:
+                state = self.session_manager.step(session_id, "_budget_check", output_bytes)
+                return state is None or state.status == SessionStatus.PAUSED
+            except RuntimeError:
+                return True
+
+        if self.max_context_bytes is None:
+            return False
+
+        current = self._budget_bytes.get(session_id, 0)
+        if current + output_bytes > self.max_context_bytes:
+            return True
+
+        self._budget_bytes[session_id] = current + output_bytes
         return False
 
     def _validate_output(

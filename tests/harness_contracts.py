@@ -10,7 +10,8 @@ These tests verify that:
 Run with: uv run pytest tests/ -v
 """
 
-import json
+import unittest
+from unittest import TestCase
 from unittest.mock import MagicMock
 
 from adapters.tools import (
@@ -29,11 +30,13 @@ from services.agent_runtime import (
     AdapterRegistry,
     AgenticRuntime,
 )
+from agentic_runtime.event_stream import EventEmitter
+from agentic_runtime.session_manager import SessionStatus
 
 
 # ──────────── Schema Validation Tests ───────────────────────────────────
 
-class TestProjectContext:
+class TestProjectContext(TestCase):
     """ProjectContext schema should accept valid input and reject invalid."""
 
     def test_valid_context(self):
@@ -55,7 +58,7 @@ class TestProjectContext:
             ProjectContext()  # missing required fields
 
 
-class TestTaskGraph:
+class TestTaskGraph(TestCase):
     """TaskGraph must have at least one step."""
 
     def test_valid_graph(self):
@@ -74,7 +77,7 @@ class TestTaskGraph:
             TaskGraph(steps=[])
 
 
-class TestCodeDiffBundle:
+class TestCodeDiffBundle(TestCase):
     """CodeDiffBundle requires at least one diff."""
 
     def test_valid_bundle(self):
@@ -91,7 +94,7 @@ class TestCodeDiffBundle:
             CodeDiffBundle(diffs=[], target_paths=[], estimated_impact="low")
 
 
-class TestValidationResult:
+class TestValidationResult(TestCase):
     """ValidationResult must track passed/errors/suggestions."""
 
     def test_passed(self):
@@ -113,7 +116,7 @@ class TestValidationResult:
 
 # ──────────── StepResult Tests ────────────────────────────────────────────
 
-class TestStepResult:
+class TestStepResult(TestCase):
     """StepResult structure for each workflow step."""
 
     def test_success(self):
@@ -140,7 +143,7 @@ class TestStepResult:
 
 # ──────────── WorkflowPauseError Tests ────────────────────────────────────
 
-class TestWorkflowPauseError:
+class TestWorkflowPauseError(TestCase):
     """WorkflowPauseError must carry review payload."""
 
     def test_to_review_payload(self):
@@ -160,7 +163,7 @@ class TestWorkflowPauseError:
 
 # ──────────── Adapter Registry Tests ──────────────────────────────────────
 
-class TestAdapterRegistry:
+class TestAdapterRegistry(TestCase):
     """Registry must register and resolve adapters correctly."""
 
     def test_register_and_get(self):
@@ -189,19 +192,16 @@ class TestAdapterRegistry:
 
 # ──────────── AgenticRuntime Integration Tests ───────────────────────────
 
-class TestAgenticRuntime:
+class TestAgenticRuntime(TestCase):
     """End-to-end runtime tests with mock adapters."""
 
     def test_start_session(self):
         """start_session must return a valid trace_id and create a WorkflowState."""
-        from agentic_runtime.session_manager import SessionStatus
-        from agentic_runtime.event_stream import EventEmitter
-
         emitter = EventEmitter()
         registry = AdapterRegistry()
         runtime = AgenticRuntime(
             workflow_config={"steps": [{"id": "test", "name": "test", "output_schema": None}]},
-            harness_settings={"retry_policy": {"enabled": False, "max_attempts": 1}},
+            harness_settings={"retry_policy": {"enabled": False, "max_attempts": 1}, "context_budget": 4096},
             adapter_registry=registry,
             emitter=emitter,
         )
@@ -264,8 +264,16 @@ class TestAgenticRuntime:
         """Pipeline must execute all steps in order."""
         from adapters.tools import TaskGraph, TaskStep
 
-        adapter1 = MagicMock(return_value=StepResult(step_name="step1", output={1}, success=True))
-        adapter2 = MagicMock(return_value=StepResult(step_name="step2", output={2}, success=True))
+        # Set return value on the child `execute` mock (the parent-level
+        # `return_value` is not what `adapter.execute(...)` returns).
+        adapter1 = MagicMock()
+        adapter1.execute.return_value = StepResult(
+            step_name="step1", output={1}, success=True
+        )
+        adapter2 = MagicMock()
+        adapter2.execute.return_value = StepResult(
+            step_name="step2", output={2}, success=True
+        )
 
         emitter = EventEmitter()
         registry = AdapterRegistry()

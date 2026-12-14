@@ -4,16 +4,16 @@ Read `../CONTEXT.md` §3D–E first. This directory implements the workflow step
 
 ## Contracts (`tools.py`) — read before touching any adapter
 
-- `ProjectContext`: `naming_conventions`, `module_boundaries`, `auth_patterns`, `db_schema_snippet`, `common_files`, `cache_version`, `last_updated`.
-- `TaskStep` (`name`, `input_context`, `expected_artifact`, `prompt_template_key`), `TaskGraph` (`steps`, `context_dependencies`).
-- `CodeDiffBundle`: `diffs`, `target_paths`, `estimated_impact`. There are **no** `diff_content` or `expected_artifacts` fields.
+- `ProjectContext`: `naming_conventions`, `module_boundaries`, `auth_patterns`, `db_schema_snippet`, `common_files`, `cache_version`, `last_updated` — **all required** (strict contract, `ProjectContext()` raises; `db_schema_snippet` is Optional/None-allowed).
+- `TaskStep` (`name`, `input_context`, `expected_artifact`, `prompt_template_key`), `TaskGraph` (`steps` `min_length=1`, `context_dependencies`).
+- `CodeDiffBundle`: `diffs` (`min_length=1`), `target_paths`, `estimated_impact`. There are **no** `diff_content` or `expected_artifacts` fields.
 - `ValidationResult`: `passed`, `errors` (list of dicts), `suggestions`, `confidence_score`, `step_name`.
 - Exceptions: `ValidationError`, `ValidationConstraintError(step_name, errors, schema_type)` — field-level errors must be carried, never swallowed.
-- Known suspect: `TaskGraph.check_step_ordering` uses a Pydantic v1-style validator signature and a non-existent `expected_artifacts` value; `min_items` is deprecated in v2. Verify against `tests/` before relying on it.
+- The `TaskGraph.check_step_ordering` v1-style validator and `min_items` deprecations are **resolved**: the validator was removed and `min_items` → `min_length` (Pydantic v2).
 
 ## Adapter status (verified 2026-12-13 — do not assume working)
 
-- `context_extractor.py` — `RepoContextExtractor`. Read the file before relying on extraction details; `CONTEXT.md` §3D summarizes its intended deterministic role.
+- `context_extractor.py` — `RepoContextExtractor`. Deterministic logic implemented; `execute()` now builds a complete `ProjectContext` (dict → `ProjectContext(**data)`), consistent with the strict contract. **Gap:** its signature `execute(self, repo_root: str) -> ProjectContext` does not match `AdapterInterface.execute(self, inputs, trace_id) -> StepResult` — it is not yet wired into the runtime and `repo_root`/return conventions are unimplemented. Also: `common_files` is not computed (returned as `[]`), and `curated_paths`/`_compute_repo_hash` contain latent logic to review.
 - `planner.py` — `TaskPlanner` returns a deterministic mock `TaskGraph`, but `execute()` is defined **without `self`** (line 11) and `_load_prompt` is a `pass`. Treat as broken scaffold, not a working planner.
 - `synthesizer.py` — `synthesize()` is a bare `pass` (returns `None`) and `_load_prompt` is called in `__init__` but not defined. Stub.
 - `validator.py` — `ValidationGuardrail` helpers are placeholders (`_run_linter` and `_validate_dependencies` return `[]`, confidence is a 0/1 heuristic), and `execute()` references non-existent `CodeDiffBundle` fields (`diff_content`, `expected_artifacts`) plus a class-level `ValidationResult.suggestions.append`. Broken scaffold until fixed and covered by tests.
