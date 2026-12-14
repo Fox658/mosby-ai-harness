@@ -25,7 +25,7 @@ from enum import Enum
 
 from adapters.tools import ValidationError, ValidationConstraintError, ProjectContext
 from adapters.tools import TaskGraph, CodeDiffBundle, ValidationResult
-from agentic_runtime.event_stream import EventType, StreamEvent
+from agentic_runtime.event_stream import EventType, StreamEvent, EventEmitter
 from agentic_runtime.session_manager import SessionStatus
 
 
