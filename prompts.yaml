@@ -1,0 +1,106 @@
+# prompts.yaml — LLM adapter templates for agentic workflow steps.
+#
+# This file defines the prompt templates that will be injected into LLM
+# adapters during execution. Each key is a "template key" referenced by
+# workflow steps in config/workflow.yaml via the `prompt_template_key` field.
+#
+# Template variables:
+#   {{context.naming_conventions}} — JSON string of naming conventions
+#   {{context.db_schema_snippet}} — DB schema snippet (≤500 chars)
+#   {{context.module_boundaries}} — JSON string of module boundaries
+#   {{context.auth_patterns}} — JSON string of auth patterns
+#   {{task_name}} — Current task name
+#   {{task_input_context}} — Context available to this task
+#   {{target_path}} — Expected output file path
+#   {{previous_diffs}} — Diffs from previous tasks (if any)
+#   {{project_name}} — Project name (extracted from repo)
+#   {{language}} — Detected programming language (ruby, python, etc.)
+
+# ──────────────────────────────────────────────────────────────────────
+# Planner Templates
+# ──────────────────────────────────────────────────────────────────────
+
+planner_extract_requirements: |
+  You are a senior {language} architect. Given the following project context:
+  
+  {{context.naming_conventions}}
+  {{context.db_schema_snippet}}
+  {{context.module_boundaries}}
+  
+  Analyze this request and decompose it into the minimum set of deterministic
+  subtasks. Output ONLY a JSON TaskGraph with these fields per step:
+  - name: descriptive action name
+  - input_context: list of context keys this step depends on
+  - expected_artifact: output file path or type
+  - prompt_template_key: key in prompts.yaml for the next step
+  
+  Keep it minimal. Each subtask should be independently verifiable.
+  Do NOT output anything other than valid JSON.
+
+planner_map_conventions: |
+  Given the following tasks and project context:
+  
+  {{task_name}}
+  {{task_input_context}}
+  {{context.naming_conventions}}
+  {{context.module_boundaries}}
+  
+  Align each task with project naming conventions, module boundaries, and
+  auth patterns. Return a TaskGraph where:
+  - task names follow project conventions (e.g., plural nouns for models)
+  - module boundaries are respected (e.g., models → app/models)
+  - auth patterns are applied where relevant (e.g., authenticate_user!)
+  
+  Output ONLY a JSON TaskGraph.
+
+# ──────────────────────────────────────────────────────────────────────
+# Synthesizer Templates
+# ──────────────────────────────────────────────────────────────────────
+
+synthesizer_generate_diffs: |
+  You are a senior {language} developer. Generate unified diffs for the following tasks:
+  
+  {{task_name}}
+  {{task_input_context}}
+  {{previous_diffs}}
+  {{context.module_boundaries}}
+  
+  For each task, produce:
+  1. A unified diff (git diff format) with correct file headers
+  2. Proper indentation and formatting for {language}
+  3. Appropriate module-level requires/imports
+  4. DB schema changes if applicable (in the correct migration format)
+  
+  Output ONLY a JSON CodeDiffBundle with these fields:
+  - diffs: list of {file_path: string, diff_content: string}
+  - target_paths: list of file paths being created/modified
+  - estimated_impact: "low" | "medium" | "high"
+  
+  Do NOT output any markdown or explanation. Only JSON.
+
+# ──────────────────────────────────────────────────────────────────────
+# Validation Templates
+# ──────────────────────────────────────────────────────────────────────
+
+validator_review: |
+  Review the following code diffs against project standards:
+  
+  {{target_paths}}
+  {{diffs}}
+  {{context.db_schema_snippet}}
+  
+  Check for:
+  1. Syntax errors
+  2. Missing requires/imports
+  3. Wrong table names vs. model names
+  4. Missing validation callbacks
+  5. Incorrect migration format
+  6. Potential security issues (N+1 queries, SQL injection, etc.)
+  
+  Return ONLY a JSON ValidationResult with these fields:
+  - passed: boolean
+  - errors: list of {"path": string, "message": string, "severity": "error|warning|info"}
+  - suggestions: list of actionable recommendations
+  - confidence_score: 0.0-1.0 (0.0 if any errors, otherwise high)
+  
+  Do NOT output any markdown or explanation. Only JSON.
