@@ -9,7 +9,7 @@ philosophy: "wrap the probabilistic in the deterministic."
 
   * SYNCHRONOUS + DETERMINISTIC: no LLM, no randomness, no drifting I/O.
     The same CodeDiffBundle must ALWAYS produce the same ValidationResult.
-  * STRICT CONTRACT: it emits a ValidationResult (adapters/tools.py).
+  * STRICT CONTRACT: it emits a ValidationResult (model/runtime_models.py).
     The runtime then validates it against the step's output_schema.
 
 Contract (AdapterInterface, services/agent_runtime.py):
@@ -37,12 +37,13 @@ Design rules (CONTEXT.md §6):
 
 import re
 from typing import Any, Dict, List
-
-from adapters.tools import (
+from model.exceptions import ValidationConstraintError
+from model.runtime_models import (
     CodeDiffBundle,
-    ValidationConstraintError,
+   
     ValidationResult,
 )
+
 
 
 class ValidationGuardrail:

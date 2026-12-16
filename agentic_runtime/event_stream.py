@@ -4,6 +4,7 @@ from typing import List, Callable, Any, Optional
 from dataclasses import dataclass, field
 from enum import Enum
 
+
 class EventType(Enum):
     SESSION_START = "session_start"
     STEP_START = "step_start"
@@ -13,6 +14,7 @@ class EventType(Enum):
     REVIEW_PENDING = "review_pending"
     WORKFLOW_COMPLETE = "workflow_complete"
     SESSION_INTERRUPTED = "session_interrupted"
+
 
 @dataclass
 class StreamEvent:

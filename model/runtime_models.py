@@ -1,6 +1,35 @@
-# adapters/tools.py
+# model/runtime_models.py — Pydantic data contracts for the agentic workflow Mosby harness.
+# (Formerly `adapters/tools.py`; exceptions moved to `model/exceptions.py`, 2026-12-16)
 from pydantic import BaseModel, Field, field_validator
-from typing import List, Optional, Dict
+from typing import List, Optional, Dict, Any
+from dataclasses import field
+from enum import Enum
+
+class EventType(Enum):
+    SESSION_START = "session_start"
+    STEP_START = "step_start"
+    TOOL_CALL = "tool_call"
+    VALIDATION_PASS = "validation_pass"
+    VALIDATION_FAIL = "validation_fail"
+    REVIEW_PENDING = "review_pending"
+    WORKFLOW_COMPLETE = "workflow_complete"
+    SESSION_INTERRUPTED = "session_interrupted"
+
+class StepResult(BaseModel):
+    """Result of executing a single workflow step."""
+    step_name: str
+    output: Any
+    success: bool = True
+    errors: List[str] = field(default_factory=list)
+    trace_id: Optional[str] = None
+
+class WorkflowState(BaseModel):
+    """Internal state tracking for a workflow session."""
+    session_id: str
+    step_index: int = 0
+    current_result: Optional[StepResult] = None
+    context_snapshot: Dict[str, Any] = field(default_factory=dict)
+    execution_log: List[Dict] = field(default_factory=list)
 
 class ProjectContext(BaseModel):
     """Lean, structured context extracted from project structure."""
@@ -35,17 +64,6 @@ class CodeDiffBundle(BaseModel):
     target_paths: List[str] = Field(...)
     estimated_impact: str = "medium"  # low/medium/high
 
-class ValidationError(Exception):
-    """Raised when validation fails beyond retry capacity."""
-    pass
-class ValidationConstraintError(Exception):
-    """Raised when an adapter output violates a strict contract."""
-    def __init__(self, step_name: str, errors: list, schema_type: str):
-        self.step_name = step_name
-        self.errors = errors
-        self.schema_type = schema_type
-        super().__init__(f"Contract violation at '{step_name}' ({schema_type}): {errors}")
-
 class ValidationResult(BaseModel):
     """Deterministic output from the validation gate."""
     passed: bool = False
@@ -53,3 +71,11 @@ class ValidationResult(BaseModel):
     suggestions: Optional[List[str]] = None
     confidence_score: float = 0.0
     step_name: str = "validator"
+
+class StreamEvent(BaseModel):
+    session_id: str
+    trace_id: str
+    event_type: EventType
+    step_name: Optional[str] = None
+    payload: dict = field(default_factory=dict)
+    latency_ms: float = 0.0

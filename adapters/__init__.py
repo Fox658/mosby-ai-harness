@@ -6,14 +6,16 @@ step in the workflow pipeline. The registry in the runtime engine
 maps step IDs to adapter instances.
 """
 
-from adapters.tools import (
+from model.exceptions import (
+    ValidationError,
+    ValidationConstraintError,
+)
+from model.runtime_models import (
     ProjectContext,
     TaskGraph,
     TaskStep,
     CodeDiffBundle,
     ValidationResult,
-    ValidationError,
-    ValidationConstraintError,
 )
 from adapters.context_extractor import RepoContextExtractor
 from adapters.planner import TaskPlanner

@@ -1,4 +1,4 @@
-from adapters.tools import CodeDiffBundle, ProjectContext, TaskGraph
+from model.runtime_models import CodeDiffBundle, ProjectContext, TaskGraph
 
 class CodeSynthesizer:
     def __init__(self, prompt_template_path: str):

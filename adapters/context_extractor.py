@@ -3,7 +3,7 @@ import re
 import json
 import time
 from pathlib import Path
-from adapters.tools import ProjectContext
+from model.runtime_models import ProjectContext
 from typing import Optional
 from datetime import datetime
 import hashlib

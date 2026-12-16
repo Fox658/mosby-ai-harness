@@ -12,7 +12,7 @@ description: Use when working in the agentic-workflow-mosby repo on adapters, Py
 
 ## Contract rules
 
-- Schemas live in `adapters/tools.py`. Validate with Pydantic v2 (`model_validate`); field errors become `ValidationConstraintError` with field-level detail. Keep `config/workflow.yaml` schema/adapter names in sync with `adapters/tools.py` classes and `AdapterRegistry` registrations in `services/agent_runtime.py`.
+- Schemas live in `model/runtime_models.py` (exceptions in `model/exceptions.py`). Validate with Pydantic v2 (`model_validate`); field errors become `ValidationConstraintError` with field-level detail. Keep `config/workflow.yaml` schema/adapter names in sync with the `model/runtime_models.py` classes and `AdapterRegistry` registrations in `services/agent_runtime.py`.
 - Failures degrade to `review_pending` / `WorkflowPauseError` with a review payload — never silent errors or crashes on validation/budget exhaustion.
 - Distinguish the three budgets: harness `context_budget: 4096` (`config/harness_settings.json`), `SessionManager.max_context_bytes` (32MB default, bytes), and the LLM context window. Verify units in code before relying on them.
 

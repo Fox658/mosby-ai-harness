@@ -14,15 +14,18 @@ import unittest
 from unittest import TestCase
 from unittest.mock import MagicMock
 
-from adapters.tools import (
+from model.exceptions import (
+    ValidationError,
+    ValidationConstraintError,
+)
+from model.runtime_models import (
     ProjectContext,
     TaskGraph,
     TaskStep,
     CodeDiffBundle,
     ValidationResult,
-    ValidationError,
-    ValidationConstraintError,
 )
+
 from services.agent_runtime import (
     StepResult,
     WorkflowState,
@@ -141,6 +144,58 @@ class TestStepResult(TestCase):
         assert len(result.errors) == 1
 
 
+# ──────────── Planner Adapter Contract Tests ──────────────────────────────
+
+class TestTaskPlanner(TestCase):
+    """TaskPlanner must emit a valid TaskGraph wrapped in a StepResult."""
+
+    def _make_planner(self, template_path="prompts.yaml"):
+        from adapters.planner import TaskPlanner
+        return TaskPlanner(template_path)
+
+    def test_execute_returns_step_result(self):
+        """execute() must return a StepResult (per AdapterInterface), not a raw TaskGraph."""
+        planner = self._make_planner()
+        result = planner.execute(["ProjectContext"], "tr_abc123")
+
+        assert isinstance(result, StepResult)
+        assert result.step_name == "planner"
+        assert result.success is True
+        assert result.trace_id == "tr_abc123"
+
+    def test_output_is_valid_task_graph(self):
+        """StepResult.output must be a TaskGraph that validates against the strict contract."""
+        planner = self._make_planner()
+        result = planner.execute(["ProjectContext"], "tr_abc123")
+
+        assert isinstance(result.output, TaskGraph)
+        # Re-validate through the strict schema (mirrors the runtime's _validate_output).
+        TaskGraph.model_validate(result.output)
+        assert len(result.output.steps) >= 1
+
+    def test_steps_reference_real_context_keys(self):
+        """input_context must reference real pipeline context keys, not fabricated artifact names."""
+        planner = self._make_planner()
+        result = planner.execute(["ProjectContext"], "tr_abc123")
+
+        valid_keys = {"ProjectContext", "requirements.json", "convention_map.json"}
+        for step in result.output.steps:
+            for key in step.input_context:
+                assert key in valid_keys, f"Unrecognized context key: {key!r}"
+
+    def test_max_subtasks_constraint(self):
+        """The mock must respect the planner step's max_subtasks: 8 constraint."""
+        planner = self._make_planner()
+        result = planner.execute(["ProjectContext"], "tr_abc123")
+        assert len(result.output.steps) <= 8
+
+    def test_trace_id_flows_to_result(self):
+        """The trace_id passed to execute() must appear on the returned StepResult."""
+        planner = self._make_planner()
+        result = planner.execute([], "tr_unique_123")
+        assert result.trace_id == "tr_unique_123"
+
+
 # ──────────── WorkflowPauseError Tests ────────────────────────────────────
 
 class TestWorkflowPauseError(TestCase):
@@ -212,7 +267,7 @@ class TestAgenticRuntime(TestCase):
 
     def test_step_with_valid_adapter(self):
         """Step execution must call the adapter and validate output."""
-        from adapters.tools import TaskGraph, TaskStep
+        from model.runtime_models import TaskGraph, TaskStep
 
         mock_adapter = MagicMock()
         mock_adapter.execute.return_value = StepResult(
@@ -240,7 +295,7 @@ class TestAgenticRuntime(TestCase):
 
     def test_step_with_validation_error(self):
         """Validation errors must raise ValidationConstraintError."""
-        from adapters.tools import ValidationError
+        from model.exceptions import ValidationError
 
         mock_adapter = MagicMock()
         mock_adapter.execute.side_effect = ValidationError("Schema mismatch")
@@ -262,7 +317,7 @@ class TestAgenticRuntime(TestCase):
 
     def test_run_pipeline(self):
         """Pipeline must execute all steps in order."""
-        from adapters.tools import TaskGraph, TaskStep
+        from model.runtime_models import TaskGraph, TaskStep
 
         # Set return value on the child `execute` mock (the parent-level
         # `return_value` is not what `adapter.execute(...)` returns).
@@ -302,7 +357,7 @@ class TestAgenticRuntime(TestCase):
 
     def test_pipeline_handles_pause(self):
         """Pipeline must propagate WorkflowPauseError from any step."""
-        from adapters.tools import TaskGraph, TaskStep
+        from model.runtime_models import TaskGraph, TaskStep
 
         adapter = MagicMock()
         adapter.execute.side_effect = WorkflowPauseError(

@@ -23,33 +23,10 @@ from typing import Any, Dict, List, Optional, Callable, Type
 from dataclasses import dataclass, field
 from enum import Enum
 
-from adapters.tools import ValidationError, ValidationConstraintError, ProjectContext
-from adapters.tools import TaskGraph, CodeDiffBundle, ValidationResult
+from model.exceptions import ValidationError, ValidationConstraintError
+from model.runtime_models import TaskGraph, CodeDiffBundle, ValidationResult, StepResult, WorkflowState, ProjectContext
 from agentic_runtime.event_stream import EventType, StreamEvent, EventEmitter
 from agentic_runtime.session_manager import SessionManager, SessionStatus
-
-
-# ──────────── Schemas (Pydantic-based contract enforcement) ────────────────
-
-@dataclass
-class StepResult:
-    """Result of executing a single workflow step."""
-    step_name: str
-    output: Any
-    success: bool = True
-    errors: List[str] = field(default_factory=list)
-    trace_id: Optional[str] = None
-
-
-@dataclass
-class WorkflowState:
-    """Internal state tracking for a workflow session."""
-    session_id: str
-    step_index: int = 0
-    current_result: Optional[StepResult] = None
-    context_snapshot: Dict[str, Any] = field(default_factory=dict)
-    execution_log: List[Dict] = field(default_factory=list)
-
 
 class WorkflowPauseError(Exception):
     """

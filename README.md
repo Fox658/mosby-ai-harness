@@ -15,7 +15,6 @@ Probabilistic LLM execution must be wrapped in deterministic guardrails. The har
 │   ├── context_extractor.py    # Deterministic repo context extraction
 │   ├── planner.py              # Task decomposition into TaskGraph
 │   ├── synthesizer.py          # Code diff generation
-│   ├── tools.py                # Pydantic data contracts
 │   └── validator.py            # Linter & validation guardrails
 ├── agentic_runtime/          # Core infrastructure
 │   ├── __init__.py
@@ -26,6 +25,10 @@ Probabilistic LLM execution must be wrapped in deterministic guardrails. The har
 │   └── workflow.yaml           # Step pipeline definition
 ├── controllers/              # API/UI entry points (stub)
 │   └── agentic_workflow_controller.py
+├── model/                  # Pydantic data contracts + runtime exceptions
+│   ├── __init__.py
+│   ├── exceptions.py         # ValidationError, ValidationConstraintError
+│   └── runtime_models.py     # ProjectContext, TaskGraph, CodeDiffBundle, ValidationResult, etc.
 ├── services/                 # Execution engine
 │   └── agent_runtime.py        # Core AgenticRuntime step executor
 ├── tests/                    # Contract tests
@@ -47,7 +50,7 @@ Probabilistic LLM execution must be wrapped in deterministic guardrails. The har
 | **SessionManager** | `agentic_runtime/session_manager.py` | Tracks session state, enforces context budgets, manages lifecycle |
 | **EventEmitter** | `agentic_runtime/event_stream.py` | Framework-agnostic event bus for real-time streaming to UIs |
 | **Adapters** | `adapters/*.py` | Pluggable step executors (context extraction, planning, synthesis, validation) |
-| **Data Contracts** | `adapters/tools.py` | Pydantic models: `ProjectContext`, `TaskGraph`, `CodeDiffBundle`, `ValidationResult` |
+| **Data Contracts** | `model/runtime_models.py` (+ `model/exceptions.py`) | Pydantic models: `ProjectContext`, `TaskGraph`, `CodeDiffBundle`, `ValidationResult` |
 
 ## Configuration
 

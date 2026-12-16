@@ -39,8 +39,10 @@ agentic-workflow-mosby/
 │   ├── context_extractor.py    # Deterministic repo context extraction
 │   ├── planner.py              # TaskGraph decomposition
 │   ├── synthesizer.py          # CodeDiffBundle generation
-│   ├── tools.py                # Pydantic data contracts
 │   └── validator.py            # Linter & validation guardrails
+├── model/                      # Pydantic data contracts + runtime exceptions
+│   ├── exceptions.py           # ValidationError, ValidationConstraintError
+│   └── runtime_models.py       # ProjectContext, TaskGraph, CodeDiffBundle, ValidationResult, etc.
 ├── agentic_runtime/          # Core infrastructure
 │   ├── event_stream.py         # Streaming event bus
 │   └── session_manager.py      # Session lifecycle & context budgeting
@@ -65,7 +67,7 @@ agentic-workflow-mosby/
 | **SessionManager** | `agentic_runtime/session_manager.py` | Tracks session state, enforces context budgets (32MB default), manages lifecycle |
 | **EventEmitter** | `agentic_runtime/event_stream.py` | Framework-agnostic event bus (`STEP_START`, `VALIDATION_PASS`, `REVIEW_PENDING`, etc.) |
 | **Adapters** | `adapters/*.py` | Pluggable step executors (context, planning, synthesis, validation) |
-| **Data Contracts** | `adapters/tools.py` | `ProjectContext`, `TaskGraph`, `CodeDiffBundle`, `ValidationResult` |
+| **Data Contracts** | `model/runtime_models.py` | `ProjectContext`, `TaskGraph`, `CodeDiffBundle`, `ValidationResult` |
 
 ### Default Workflow Pipeline
 ```
@@ -175,7 +177,7 @@ confidence_score: float
 
 ### Anti-Patterns (Avoid These)
 - ❌ Raw LLM API calls outside the runtime (use adapters)
-- ❌ Hardcoding schemas (use Pydantic models in `adapters/tools.py`)
+- ❌ Hardcoding schemas (use Pydantic models in `model/runtime_models.py`)
 - ❌ Ignoring context budgets (every step must track bytes/tokens)
 - ❌ Silent failures (always emit `REVIEW_PENDING` or `FAILED`)
 - ❌ Missing trace IDs (every event must have `trace_id`)
@@ -216,7 +218,7 @@ When moving toward production, follow these patterns:
 | `adapters/planner.py` | Mock/Stub | Implement TaskGraph decomposition |
 | `adapters/synthesizer.py` | Stub | Implement CodeDiffBundle generation |
 | `adapters/validator.py` | Mock | Implement actual linter integration |
-| `adapters/tools.py` | Partial | Define all Pydantic models |
+| `model/runtime_models.py` | Implemented | Schemas moved from `adapters/tools.py` (2026-12-16); exceptions in `model/exceptions.py` |
 | `prompts.yaml` | Empty | Create LLM adapter templates |
 | `controllers/agentic_workflow_controller.py` | Empty | Implement API entry point |
 | `tests/harness_contracts.py` | Placeholder | Write contract tests |
